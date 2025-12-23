@@ -44,8 +44,13 @@
     })
     (current-stream-id (var-get latest-stream-id))
   )
-    ;; Note: The user sends STX as part of the transaction when calling this function
-    ;; The contract receives it automatically - no stx-transfer? needed to receive STX
+    ;; stx-transfer takes in (amount, sender, recipient) arguments
+    ;; for the `recipient` - we do `(as-contract tx-sender)`
+    ;; `as-contract` switches the `tx-sender` variable to be the contract principal
+    ;; inside it's scope
+    ;; so doing `as-contract tx-sender` gives us the contract address itself
+    ;; this is like doing address(this) in Solidity
+    (try! (stx-transfer? initial-balance contract-caller (as-contract tx-sender)))
     (map-set streams current-stream-id stream)
     (var-set latest-stream-id (+ current-stream-id u1))
     (ok current-stream-id)
@@ -61,8 +66,7 @@
     (stream (unwrap! (map-get? streams stream-id) ERR_INVALID_STREAM_ID))
   )
   (asserts! (is-eq contract-caller (get sender stream)) ERR_UNAUTHORIZED)
-  ;; Note: The user sends STX as part of the transaction when calling this function
-  ;; The contract receives it automatically - no stx-transfer? needed to receive STX
+  (try! (stx-transfer? amount contract-caller (as-contract tx-sender)))
   (map-set streams stream-id 
     (merge stream {balance: (+ (get balance stream) amount)})
   )
@@ -82,10 +86,8 @@
     (map-set streams stream-id 
       (merge stream {withdrawn-balance: (+ (get withdrawn-balance stream) balance)})
     )
-    ;; Transfer STX FROM the contract TO the recipient
-    ;; as-contract? wraps the transfer so tx-sender refers to the contract principal
-    ;; Return the response directly from as-contract?
-    (as-contract? ((with-stx balance)) (begin (stx-transfer? balance tx-sender (get recipient stream)) (ok balance)))
+    (try! (as-contract (stx-transfer? balance tx-sender (get recipient stream))))
+    (ok balance)
   )
 )
 
@@ -98,15 +100,13 @@
     (balance (balance-of stream-id (get sender stream)))
   )
     (asserts! (is-eq contract-caller (get sender stream)) ERR_UNAUTHORIZED)
-    (asserts! (< (get stop-block (get timeframe stream)) burn-block-height) ERR_STREAM_STILL_ACTIVE)
+    (asserts! (< (get stop-block (get timeframe stream)) block-height) ERR_STREAM_STILL_ACTIVE)
     (map-set streams stream-id (merge stream {
         balance: (- (get balance stream) balance),
       }
     ))
-    ;; Transfer STX FROM the contract TO the sender
-    ;; as-contract? wraps the transfer so tx-sender refers to the contract principal
-    ;; Return the response directly from as-contract?
-    (as-contract? ((with-stx balance)) (begin (stx-transfer? balance tx-sender (get sender stream)) (ok balance)))
+    (try! (as-contract (stx-transfer? balance tx-sender (get sender stream))))
+    (ok balance)
   )
 )
 
@@ -147,13 +147,13 @@
     (stop-block (get stop-block timeframe))
 
     (delta 
-      (if (<= burn-block-height start-block)
+      (if (<= block-height start-block)
         ;; then
         u0
         ;; else
-        (if (< burn-block-height stop-block)
+        (if (< block-height stop-block)
           ;; then
-          (- burn-block-height start-block)
+          (- block-height start-block)
           ;; else
           (- stop-block start-block)
         ) 
